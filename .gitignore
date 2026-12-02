@@ -1,0 +1,8 @@
+bin/
+obj/
+*.user
+
+# release artifacts
+*.zip
+checkpoints/
+__pycache__/
