@@ -6240,7 +6240,8 @@ namespace SailwindHandOverHand
             for (int i = 0; i < n; i++)
             {
                 Collider c = _hits[i].collider;
-                if (c == null || !c.transform.IsChildOf(walk) || (player != null && c.transform.IsChildOf(player))) continue;
+                if (c == null || !c.transform.IsChildOf(walk) || (player != null && c.transform.IsChildOf(player)) || IsItem(c))
+                    continue;
                 if (_hits[i].distance < best)
                 {
                     best = _hits[i].distance;
@@ -6248,6 +6249,17 @@ namespace SailwindHandOverHand
                 }
             }
             return best;
+        }
+
+        /// <summary>
+        /// An item set down aboard. Its body is moved into the boat's walk copy (ItemRigidbody.EnterBoat), on Ignore
+        /// Raycast like the deck can be, but it is cargo, not deck: a coil laid on it was left in the air once the item
+        /// was picked up or slid away. Its colliders hang off its own Rigidbody, which carries the ItemRigidbody.
+        /// </summary>
+        private static bool IsItem(Collider c)
+        {
+            Rigidbody body = c.attachedRigidbody;
+            return body != null && body.GetComponent<ItemRigidbody>() != null;
         }
 
         /// <summary>

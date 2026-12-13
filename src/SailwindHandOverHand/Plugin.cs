@@ -13,7 +13,7 @@ namespace SailwindHandOverHand
         public const string PluginName = "Sailwind Hand Over Hand";
         // BepInEx 5 parses this as a strict System.Version. No SemVer suffixes, or the plugin
         // silently fails to load with no error.
-        public const string PluginVersion = "0.1.0";
+        public const string PluginVersion = "0.1.1";
 
         internal static ManualLogSource Log;
 
