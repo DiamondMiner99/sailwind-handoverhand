@@ -13,7 +13,7 @@ namespace SailwindHandOverHand
         public const string PluginName = "Sailwind Hand Over Hand";
         // BepInEx 5 parses this as a strict System.Version. No SemVer suffixes, or the plugin
         // silently fails to load with no error.
-        public const string PluginVersion = "0.1.1";
+        public const string PluginVersion = "0.1.2";
 
         internal static ManualLogSource Log;
 
@@ -28,6 +28,8 @@ namespace SailwindHandOverHand
         internal static ConfigEntry<float> HandReach;
         internal static ConfigEntry<float> MaxWalkDistance;
         internal static ConfigEntry<float> TravelScale;
+        internal static ConfigEntry<bool> ScrollHaul;
+        internal static ConfigEntry<float> ScrollMeters;
         internal static ConfigEntry<float> LoadMultiplier;
         internal static ConfigEntry<float> LoadFloor;
         internal static ConfigEntry<bool> WalkLoad;
@@ -60,6 +62,11 @@ namespace SailwindHandOverHand
             TravelScale = Config.Bind(General, "TravelScale", 0.6f, new ConfigDescription(
                 "Scales how much rope you haul to move a sail from one end of its range to the other. Lower means fewer pulls.",
                 new AcceptableValueRange<float>(0.1f, 3f)));
+            ScrollHaul = Config.Bind(General, "ScrollHaul", true,
+                "While you hold a rope, roll the mouse wheel toward you to haul it in hand over hand where you stand, and away from you to let it out, as with a mooring rope. The load slows it as it slows hauling by hand. Only in first person with nothing else in your hands, since the wheel zooms the ship camera and Player Model's follow view and works an item you carry.");
+            ScrollMeters = Config.Bind(General, "ScrollMeters", 0.3f, new ConfigDescription(
+                "How much rope one click of the mouse wheel hauls in or lets out, in meters (ScrollHaul).",
+                new AcceptableValueRange<float>(0.05f, 2f)));
 
             LoadMultiplier = Config.Bind(Load, "LoadMultiplier", 1.25f, new ConfigDescription(
                 "How much the load on a rope slows hauling it: your walk away from the winch once the rope is taut and coming in (WalkLoad), and how fast the rope follows your hand; for a rope with no tail drawn, the rope itself. At 1 it slows you the way it slows the stock winch. Higher is harder.",

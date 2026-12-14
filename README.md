@@ -26,6 +26,12 @@ and you work it as in the stock game.
   the winch and the rope goes out with it.
 - To haul a long way, walk away from the winch with the rope, as far as the rope goes. Or stay at the winch: pull
   away, let go, look back at the winch, take hold again and pull away again.
+- Or roll the mouse wheel while you hold the rope: toward you hauls it in hand over hand where you stand, away from you
+  lets it out, as with a mooring rope. Each click of the wheel is 30 centimeters of rope (`ScrollMeters`). Rope lying
+  loose between the winch and your hand comes in first. The load slows it as it slows hauling by hand, so on a heavy
+  rope the wheel runs ahead and the rope follows. Letting out goes as right click does, and stops once the rope's end
+  reaches your hand. The wheel hauls only in first person with nothing else in your hands, since it zooms the ship
+  camera and the follow view. `ScrollHaul` turns it off.
 - Movements of less than 5 centimeters either way do nothing, so a steady hand and the roll of the boat leave the rope
   where it is.
 - Hold right click while you hold a rope to let it run out around the winch. A halyard always runs, since the sail's
@@ -239,7 +245,7 @@ BepInEx\
       SailwindHandOverHand.dll
 ```
 
-Built against Sailwind 0.41.1.
+Built against Sailwind 1.0.
 
 ## Config
 
@@ -257,6 +263,8 @@ right away, except `HandReach`, which applies from the next time you take hold o
 | `HandReach` | 0.6 | How far in front of your eyes your hand is, in meters. |
 | `MaxWalkDistance` | 12 | For a rope with no tail drawn, the farthest your hand can get from where the rope leaves the deck, in meters, before you let go. A rope with its tail drawn goes as far as it reaches from where you hold it: once taut, walking a meter on lets go. |
 | `TravelScale` | 0.6 | Multiplies every rope's length of travel. Lower means fewer pulls. |
+| `ScrollHaul` | true | While you hold a rope, the mouse wheel hauls it in (toward you) or lets it out (away from you) where you stand. First person only, with nothing else in your hands. |
+| `ScrollMeters` | 0.3 | How much rope one click of the mouse wheel hauls in or lets out, in meters. |
 | `LoadMultiplier` | 1.25 | How much load slows hauling: your walk away from the winch with a taut rope coming in, and for a rope with no tail drawn, the rope itself. At 1 it slows you the way it slows the stock winch. Higher is harder. |
 | `LoadFloor` | 0.15 | The slowest hauling gets under any load, as a share of hauling with no load. |
 | `WalkLoad` | on | The load slows your walk away from the winch while the rope is taut and coming in, and how fast rope you pull in standing comes. A rope that gives no more holds you back to a crawl until your grip goes. Off: rope comes as fast as you walk or pull. |
