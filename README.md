@@ -27,11 +27,16 @@ and you work it as in the stock game.
 - To haul a long way, walk away from the winch with the rope, as far as the rope goes. Or stay at the winch: pull
   away, let go, look back at the winch, take hold again and pull away again.
 - Or roll the mouse wheel while you hold the rope: toward you hauls it in hand over hand where you stand, away from you
-  lets it out, as with a mooring rope. Each click of the wheel is 30 centimeters of rope (`ScrollMeters`). Rope lying
-  loose between the winch and your hand comes in first. The load slows it as it slows hauling by hand, so on a heavy
-  rope the wheel runs ahead and the rope follows. Letting out goes as right click does, and stops once the rope's end
-  reaches your hand. The wheel hauls only in first person with nothing else in your hands, since it zooms the ship
-  camera and the follow view. `ScrollHaul` turns it off.
+  lets it out, as with a mooring rope. Each click of the wheel is 30 centimeters of rope (`ScrollMeters`), and however
+  fast you roll it the rope moves at most a meter a second (`HaulSpeed`). The load slows hauling as it does by hand, so on
+  a heavy rope each click brings in less. Rope lying loose between the winch and your hand comes in first. Letting out
+  stops once the rope's end reaches your hand; right click is the quick way to let a rope go. The wheel hauls only in
+  first person with nothing else in your hands, since it zooms the ship camera and the follow view. `ScrollHaul` turns
+  it off.
+- With `KeyHaul` turned on, hold the middle mouse button (`HaulKey`) while you hold a rope to haul it in hand over hand
+  where you stand, at a steady pace of a meter a second (`HaulSpeed`) until you let go of the key. The load slows it
+  as it slows hauling by hand, and loose rope comes in first. A small sail comes in quickly this way, and a tall one is
+  quicker on its winch. It works in the ship camera and the follow view too. `KeyHaul` is off by default.
 - Movements of less than 5 centimeters either way do nothing, so a steady hand and the roll of the boat leave the rope
   where it is.
 - Hold right click while you hold a rope to let it run out around the winch. A halyard always runs, since the sail's
@@ -94,14 +99,12 @@ The mod adds no text of its own to the screen.
 Each sail rope has a tail past its winch: 5 meters, plus the rope hauled in. Hauling a rope in makes its tail longer and
 letting it out makes it shorter.
 
-- A tail starts coiled and hung on its winch, and every tail is coiled again when you load a game or leave a
-  shipyard. It hangs as a coil hangs on a belaying pin: a hank of loops all the same size, hanging from a short strap
+- A tail starts coiled and hung on its winch, or on the lamp hook it is led to, and every tail is coiled again when
+  you load a game or leave a shipyard. It hangs as a coil hangs on a belaying pin: a hank of loops all the same size, hanging from a short strap
   of the rope dropped over the drum. A longer rope makes a fatter hank. On a winch that stands on a rail, it hangs
   over the rail's inner edge, down the inside of the bulwark, outside frames that stand out below the rail; where
   the bulwark stands out too far, it hangs from the winch. Over a deck the loops would reach, they are shorter.
-  A coil on a mast or a bulwark's face that would hang into the handles of a winch below it, or into a coil hung
-  below it, hangs further out, in front of them, and two coils side by side at one height move apart, so coils on a
-  crowded mast do not hang through each other. A winch so low that a coil has no room to hang under it (one at the
+  Coils on a crowded mast hang close in at their own winches and can touch. A winch so low that a coil has no room to hang under it (one at the
   foot of a mast, its handles nearly on the deck) hangs its coil on its own rope instead when that rope runs up from
   it, as a halyard does: the coil hangs from a turn round the rope, a little in front of it, at about chest height,
   where you can take it standing. That is only where it hangs clear of the boat, of the winch and of the other winches
@@ -157,6 +160,30 @@ letting it out makes it shorter.
 - Tails are drawn on boats within 60 meters, with the winch controls on mouse or keyboard.
 - `RopeTails` in the config turns tails off. You then take hold of a rope by clicking its winch, with the winch
   controls on mouse.
+
+## Lamp hooks
+
+Any lamp hook you place on your boat can take a rope, so you can hang coils away from their winches and lead lines to
+where you sail from.
+
+- Coil a rope, and with the whole rope in your hand, let go of right click while looking at an empty lamp hook on the
+  same boat. The coil hangs on the hook, and the rope runs from its winch along the deck to the hook and up to it. A
+  coil you carry further than its rope reaches gets the rope it needs, so any hook on the boat works; dropped instead of
+  hung, it falls as near you as its rope goes. A hook with a lantern on it, or with another rope on it, takes nothing.
+- The rope is worked from the hook as from a winch: take hold of the coil there and haul by moving away from the hook.
+  The coil stays on the hook while you work the rope and there is rope left for it, and rope you haul in goes onto it.
+  Let go within reach of the hook and it is all coiled on the hook again. Let go further off and the rope lies where you
+  let it go, the coil with it, and you can coil it and hang it again.
+- The rope from the winch to the hook lies on the deck until you haul. Then it pulls tight from the winch to the hook,
+  round a mast or deckhouse in its way, and it drops back to the deck when you let go or the rope goes loose. You take
+  hold of the rope past the hook only. The winch itself works as always.
+- To lead a rope back to its winch, coil it and hang it on the winch, looking at the winch or standing nearer it than the
+  hook.
+- Pick up the hook, sell it or hang a lantern on it, and its rope goes back to its winch, lying along the deck where it
+  ran to the hook.
+- Ropes on hooks are saved with your game.
+- In multiplayer, a rope on a hook is shown on its hook to you only; crewmates see it from its winch.
+- `HookLeads` in the config turns this off, and every rope goes back to its winch.
 
 ## What it covers
 
@@ -245,7 +272,7 @@ BepInEx\
       SailwindHandOverHand.dll
 ```
 
-Built against Sailwind 1.0.
+Built against Sailwind 1.0.6.
 
 ## Config
 
@@ -259,12 +286,16 @@ right away, except `HandReach`, which applies from the next time you take hold o
 | `RopeTails` | true | Draws the rope past each winch as a round rope, which you take hold of. Turned off, you take hold by clicking a winch with the winch controls on mouse, and only the length in your hand is drawn. |
 | `RopeSwing` | true | Lets rope hanging from your hand, and coils, swing, and a rope gone taut quiver. Turned off, hanging rope keeps a fixed curve. |
 | `RopeFall` | true | Lets a rope you let go of, a coil you drop, and a coil that comes off its winch fall to the deck. Turned off, it lies on the deck at once. |
+| `HookLeads` | true | Coils hang on lamp hooks and ropes are led to them from their winches. Off: every rope goes back to its winch. |
 | `CrewHolds` | true | With Sailwind Co-op and Sailwind Player Model, a rope a crewmate holds is drawn in their hands, lying where it lay and falling where they let it go. Off: Player Model draws a rope from the winch to their hand. |
 | `HandReach` | 0.6 | How far in front of your eyes your hand is, in meters. |
 | `MaxWalkDistance` | 12 | For a rope with no tail drawn, the farthest your hand can get from where the rope leaves the deck, in meters, before you let go. A rope with its tail drawn goes as far as it reaches from where you hold it: once taut, walking a meter on lets go. |
 | `TravelScale` | 0.6 | Multiplies every rope's length of travel. Lower means fewer pulls. |
 | `ScrollHaul` | true | While you hold a rope, the mouse wheel hauls it in (toward you) or lets it out (away from you) where you stand. First person only, with nothing else in your hands. |
-| `ScrollMeters` | 0.3 | How much rope one click of the mouse wheel hauls in or lets out, in meters. |
+| `ScrollMeters` | 0.3 | How much rope one click of the mouse wheel hauls in or lets out, in meters. Under load a click hauls in less. |
+| `KeyHaul` | false | While you hold a rope, holding `HaulKey` hauls it in where you stand at a steady pace. |
+| `HaulKey` | Mouse2 | The key for `KeyHaul`. Mouse2 is the middle mouse button. |
+| `HaulSpeed` | 1 | How fast the mouse wheel and `HaulKey` haul a rope in when nothing pulls it, and the most the wheel lets out, in meters of rope per second. The load slows hauling. |
 | `LoadMultiplier` | 1.25 | How much load slows hauling: your walk away from the winch with a taut rope coming in, and for a rope with no tail drawn, the rope itself. At 1 it slows you the way it slows the stock winch. Higher is harder. |
 | `LoadFloor` | 0.15 | The slowest hauling gets under any load, as a share of hauling with no load. |
 | `WalkLoad` | on | The load slows your walk away from the winch while the rope is taut and coming in, and how fast rope you pull in standing comes. A rope that gives no more holds you back to a crawl until your grip goes. Off: rope comes as fast as you walk or pull. |

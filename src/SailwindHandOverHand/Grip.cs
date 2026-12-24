@@ -15,7 +15,7 @@ namespace SailwindHandOverHand
     /// that point hauls rope in (a rope with no tail drawn slowed by the load), and moving toward it lets rope out. Letting go of the button makes the
     /// rope fast. Right click lets the rope out: a halyard runs on the sail's weight, and a sheet or brace is fed out by
     /// hand, or runs faster once the wind pulls it. The mouse wheel hauls rope in through the hands or lets it out, the
-    /// hand kept still (ScrollHaul).
+    /// hand kept still (ScrollHaul), and a key held hauls it in the same way at a steady pace (KeyHaul).
     ///
     /// Only the mouse pointer takes hold, and there is one of those, so there is at most one hold. Hauling runs from the
     /// held winch's own Update (WinchPatches.UpdatePrefix), in the frame slot of the stock input chain it replaces. The
@@ -148,6 +148,8 @@ namespace SailwindHandOverHand
         private static float _metersRun;
         // Rope through the hands by the mouse wheel this hold (ScrollHaul), either way, for the log.
         private static float _metersScroll;
+        // The same by the haul key (KeyHaul), in only.
+        private static float _metersKey;
         private static float _loadSeen;
         private static float _pullSeen;
         private static int _holdsLogged;
@@ -211,10 +213,10 @@ namespace SailwindHandOverHand
         // sensitivity of 0.1 the game ships with).
         private const float WheelClick = 0.1f;
         // Rope the wheel has asked for and the rope has not yet given (ScrollHaul), in meters of hand rope, in as positive.
-        // The load lets it come only as fast as hauling by hand, so the rest waits, up to ScrollWaitMost (or two clicks if
-        // that is more), and a quick spin of the wheel on a heavy rope does not keep it coming long after the wheel stops.
+        // It comes at the pace of hauling hand over hand (HaulSpeed), so the rest waits, up to ScrollWaitMost (or one click if
+        // that is more), and the rope stops soon after the wheel does.
         private static float _scrollWait;
-        private const float ScrollWaitMost = 1f;
+        private const float ScrollWaitMost = 0.3f;
         // Reading the wheel faulted (ReadWheel): it is left alone for the rest of the session.
         private static bool _wheelFailed;
 
@@ -240,7 +242,7 @@ namespace SailwindHandOverHand
             PlayerControllerMirror mirror = Refs.observerMirror;
             if (cc == null || mirror == null || rope == null) return false;
             Transform visual = mirror.transform.parent, walk = cc.transform.parent;
-            Vector3 body = mirror.transform.position, belay = rope.transform.position;
+            Vector3 body = mirror.transform.position, belay = BelayPoint();
             if (visual != null && walk != null && visual != walk)
             {
                 if (!rope.transform.IsChildOf(visual)) return false;
@@ -306,6 +308,13 @@ namespace SailwindHandOverHand
         internal static GoPointer Pointer => _pointer;
 
         internal static bool Holds(GPButtonRopeWinch winch) => _active && ReferenceEquals(winch, _winch);
+
+        // The held rope has been pulled tight: it came in, went out by the sail's pull, or was pulled on giving no more,
+        // since it was taken hold of or last lay loose. Rope fed out by hand with nothing pulling it does not tighten it.
+        private static bool _tight;
+
+        /// <summary>Whether the rope held has been pulled tight from its winch to the hand (a lamp hook's run, Tails.EaseLead).</summary>
+        internal static bool Tight => _active && _tight && !_loose;
 
         /// <summary>
         /// Whether this pointer's right click belongs to a rope: while it holds one with the button down, and after that
@@ -404,7 +413,7 @@ namespace SailwindHandOverHand
             _collider = winch.GetComponent<Collider>();
             _handReach = Plugin.HandReach.Value;
             _travelMeters = RopeTravel.Meters(_rope);
-            _startDistance = Vector3.Distance(_rope.transform.position, HandPosition());
+            _startDistance = Vector3.Distance(Tails.Belay(winch, _rope), HandPosition());
             // The hand holds the rope that much further along it than straight from the winch, no more than the hand can
             // take up before it lets go (Drive's limit), or for a rope taken where it lies, than reaches its end.
             float loose = float.IsNaN(ropeTo) || float.IsInfinity(ropeTo) || ropeTo <= 0f ? 0f : ropeTo - _startDistance;
@@ -430,14 +439,16 @@ namespace SailwindHandOverHand
             _cameraOn = BoatCamera.on;
             _cameraReachBonus = 0f;
             _strain = 0f;
-            _lastBody = Vector3.Distance(_rope.transform.position, BodyPosition());
+            _lastBody = Vector3.Distance(Tails.Belay(winch, _rope), BodyPosition());
             _running = false;
+            _tight = false;
             _runArmed = !GameInput.GetKey(InputName.Activate);
             _pulledUntil = -100f;
             _audioInput = 0f;
-            _handOut = _handIn = _metersIn = _metersOut = _metersRun = _metersScroll = _loadSeen = _pullSeen = 0f;
+            _handOut = _handIn = _metersIn = _metersOut = _metersRun = _metersScroll = _metersKey = _loadSeen = _pullSeen = 0f;
             _scrollWait = 0f;
             _endWhy = null;
+            _lead = Tails.LeadOf(winch);
             _winch = winch;
             _active = true;
             _pressPointer = pointer;
@@ -452,6 +463,18 @@ namespace SailwindHandOverHand
             Transform view = _pointer.transform;
             return view.position + view.forward * _handReach;
         }
+
+        /// <summary>
+        /// Where the held rope is held from: its winch's belay, or the lamp hook it is led to (Tails.Belay), which a rope
+        /// led there is hauled from.
+        /// </summary>
+        private static Vector3 BelayPoint()
+        {
+            return Tails.Belay(_winch, _rope);
+        }
+
+        // The lamp hook the held rope was led to when the hold started (Tails.LeadOf); the hold ends if that changes.
+        private static object _lead;
 
         /// <summary>
         /// Where the player's body is: the game's player mirror, which moves with walking and not with the view or Player
@@ -479,6 +502,9 @@ namespace SailwindHandOverHand
             if (_pointer == null) return false;
             _endWhy = "boat not bought";
             if (!WinchAccess.Purchased(_winch)) return false;
+            // Led to a lamp hook, or from one, since the hold started: it is hauled from somewhere else now.
+            _endWhy = "lead changed";
+            if (!ReferenceEquals(Tails.LeadOf(_winch), _lead)) return false;
             _endWhy = BlockedWhy();
             if (_endWhy != null) return false;
             // The release normally arrives as OnUnactivate, but GoPointer skips that while a menu is open or the ship
@@ -519,8 +545,10 @@ namespace SailwindHandOverHand
             RopeController rope = _rope;
             ReadWheel();
 
-            float distance = Vector3.Distance(rope.transform.position, HandPosition());
-            float bodyDistance = Vector3.Distance(rope.transform.position, BodyPosition());
+            // From the winch, or the lamp hook its rope is led to (Tails.Belay).
+            Vector3 belayAt = BelayPoint();
+            float distance = Vector3.Distance(belayAt, HandPosition());
+            float bodyDistance = Vector3.Distance(belayAt, BodyPosition());
             float walked = bodyDistance - _lastBody;
             _lastBody = bodyDistance;
             // Rope tails turned off mid hold (or standing down): a rope with no tail drawn, from here on, its limit
@@ -774,14 +802,26 @@ namespace SailwindHandOverHand
                 }
             }
 
-            // The mouse wheel (ScrollHaul): rope through the hands, the hand kept where it is. Not while right click runs
-            // the rope.
+            // The haul key (KeyHaul) and the mouse wheel (ScrollHaul): rope through the hands, the hand kept where it is.
+            // Not while right click runs the rope.
             float nextHand = next;
-            float scrollThrough = 0f, scrollSlide = 0f;
+            float placeThrough = 0f, placeSlide = 0f;
+            bool byKey = !running && Plugin.KeyHaul.Value && Input.GetKey(Plugin.HaulKey.Value);
             if (running) _scrollWait = 0f;
-            else if (_scrollWait != 0f)
-                ScrollStep(winch, rope, old, ref next, reach, travel, tailTravel, maxStep, easeStep, haulLoad, dt,
-                    out scrollThrough, out scrollSlide);
+            else if (byKey || _scrollWait != 0f)
+            {
+                // This frame's rope only, at the pace of hauling hand over hand (HaulSpeed): the key's stops with the key, and
+                // the wheel's takes that much off what it has waiting, whether the rope gave it all or not. The key leaves
+                // the wheel out of it.
+                float pace = Plugin.HaulSpeed.Value * dt;
+                float want = byKey ? pace : Mathf.Clamp(_scrollWait, -pace, pace);
+                _scrollWait = byKey ? 0f : _scrollWait - want;
+                // Hauling is slowed by the load as the hand's own is, which for a rope taken by its tail is WalkLoad's; let
+                // out, that one goes at its own pace, the sail pulling it.
+                float share = want < 0f ? haulLoad : _endKnown && !Plugin.WalkLoad.Value ? 1f : load;
+                InPlaceStep(winch, rope, old, ref next, ref want, reach, travel, tailTravel, maxStep, easeStep, share, dt,
+                    out placeThrough, out placeSlide);
+            }
 
             // Slack is capped, so pulling on a rope that is already all the way in (or pushing one all the way out)
             // never stores more than MaxSlack that has to be given back before the rope moves the other way.
@@ -824,6 +864,8 @@ namespace SailwindHandOverHand
 
             // As DeltaToLength.
             next = Mathf.Clamp01(next);
+            if (_loose) _tight = false;
+            else if (next < old || _strain > 0f || (next > old && (halyard != null || over > 0f || Time.time < _pulledUntil))) _tight = true;
             if (next != old)
             {
                 _strain = 0f;
@@ -831,7 +873,7 @@ namespace SailwindHandOverHand
                 // Rope through the hands: a rope taken where it lies is held at one place, so rope the hand carries with it
                 // as the player walks away with it, or back toward the winch, does not pass through them; rope the hand
                 // moves by itself (reaching, leaning, standing) goes hand over hand, and so does rope run out with right
-                // click. The wheel's rope is counted below.
+                // click. The wheel's and the haul key's rope is counted below.
                 float throughHands = (old - Mathf.Clamp01(nextHand)) * travel;
                 if (running || !_endKnown) _through += throughHands + slackTaken;
                 else
@@ -848,9 +890,10 @@ namespace SailwindHandOverHand
                 else if (next < old) _metersIn += meters;
                 else _metersOut += meters;
             }
-            // The wheel's rope goes through the hands, loose rope taken up included.
-            _through += scrollThrough;
-            _metersScroll += Mathf.Abs(scrollThrough);
+            // The wheel's and the haul key's rope goes through the hands, loose rope taken up included.
+            _through += placeThrough;
+            if (byKey) _metersKey += placeThrough;
+            else _metersScroll += Mathf.Abs(placeThrough);
 
             // Stock input units for UpdateAudio: positive while hauling, negative while the rope goes out.
             float input = Mathf.Clamp((old - next) / dt / stockTop * 50f, -50f, 50f);
@@ -890,14 +933,14 @@ namespace SailwindHandOverHand
             if (_endKnown)
             {
                 float tailNow = HeldTail(tailTravel);
-                // The wheel's slide is not the hand's own: it is not gated by walking.
-                float slide = (_ref - _refSeen) - (tailNow - tail) - scrollSlide;
+                // The wheel's or the haul key's slide is not the hand's own: it is not gated by walking.
+                float slide = (_ref - _refSeen) - (tailNow - tail) - placeSlide;
                 _gap += slide > 0f ? Mathf.Min(slide, Mathf.Max(0f, walked)) : Mathf.Max(slide, Mathf.Min(0f, walked));
-                // Rope the wheel hauls through the hands takes the end further from them, in full. Rope it lets out brings
+                // Rope they haul through the hands takes the end further from them, in full. Rope the wheel lets out brings
                 // the end to the hand as right click does, as drawn: going by that, rope let out after the hand slid back
                 // along it by itself (which _gap does not count) cannot reach EndSlip before the end is at the hand.
-                _gap += Mathf.Min(0f, scrollSlide);
-                if ((running && next > old) || scrollSlide > 0f) _gap = Mathf.Max(_gap, EndGap(tailNow));
+                _gap += Mathf.Min(0f, placeSlide);
+                if ((running && next > old) || placeSlide > 0f) _gap = Mathf.Max(_gap, EndGap(tailNow));
                 _refSeen = _ref;
                 _tailSeen = tailNow;
                 // Not while it strains against a rope gone taut, which lets go by that (the hand has not slid along it).
@@ -962,30 +1005,32 @@ namespace SailwindHandOverHand
             float meters = -axis / WheelClick * Plugin.ScrollMeters.Value;
             // A turn the other way drops what was still waiting.
             if (_scrollWait != 0f && Mathf.Sign(meters) != Mathf.Sign(_scrollWait)) _scrollWait = 0f;
-            float most = Mathf.Max(ScrollWaitMost, 2f * Plugin.ScrollMeters.Value);
+            float most = Mathf.Max(ScrollWaitMost, Plugin.ScrollMeters.Value);
             _scrollWait = Mathf.Clamp(_scrollWait + meters, -most, most);
         }
 
         /// <summary>
-        /// The wheel's part of this frame (_scrollWait): rope through the hands, the hand kept where it is, as hauling hand
-        /// over hand in place. In: rope lying loose between the winch and the hand is taken up first, then the rope comes
+        /// This frame's rope by the wheel or the haul key (HaulSpeed): rope through the hands, the hand kept where it is,
+        /// as hauling hand over hand in place. In: rope lying loose between the winch and the hand is taken up first, then the rope comes
         /// in as hauling by hand does, within what this frame's hand hauling left of the feed cap (so the load slows it),
         /// and not past where the rope gives no more. Out: as right click lets it out, the winch taking up loose rope
         /// first, and a rope taken where it lies stops once its end is at the hand.
         /// </summary>
+        /// <param name="wait">Meters of hand rope asked for, in as positive; what the rope did not give is left in it.</param>
+        /// <param name="haulLoad">Share of what is asked for that a rope under load gives.</param>
         /// <param name="through">Meters of rope through the hands, in as positive.</param>
         /// <param name="slide">How far the rope's end moved toward the hand along the rope (EndGap), below 0 away from it.</param>
-        private static void ScrollStep(GPButtonRopeWinch winch, RopeController rope, float old, ref float next, float reach,
-            float travel, float tailTravel, float maxStep, float easeStep, float haulLoad, float dt, out float through, out float slide)
+        private static void InPlaceStep(GPButtonRopeWinch winch, RopeController rope, float old, ref float next, ref float wait,
+            float reach, float travel, float tailTravel, float maxStep, float easeStep, float haulLoad, float dt, out float through, out float slide)
         {
             through = 0f;
             slide = 0f;
             float load = Mathf.Max(haulLoad, 0.01f);
             float before = next;
             float refBefore = _ref;
-            if (_scrollWait > 0f)
+            if (wait > 0f)
             {
-                float want = _scrollWait;
+                float want = wait;
                 if (_loose)
                 {
                     // Loose rope has no load on it: it comes as fast as a hand takes it.
@@ -1016,16 +1061,16 @@ namespace SailwindHandOverHand
                             if (partner != null) PayOut(partner, step * ratio);
                             if (ReferenceEquals(_castOff, rope)) ForgetCastOff();
                         }
-                        // At the stop nothing more is kept waiting; held back by the feed cap, it comes over the next frames.
+                        // At the stop there is nothing more to give.
                         if (most - step <= 1e-6f) want = 0f;
                     }
                     else want = 0f;
                 }
-                _scrollWait = Mathf.Max(0f, want);
+                wait = Mathf.Max(0f, want);
             }
-            else if (_scrollWait < 0f)
+            else if (wait < 0f)
             {
-                float want = -_scrollWait;
+                float want = -wait;
                 float limit = 1f;
                 if (_endKnown)
                 {
@@ -1047,7 +1092,7 @@ namespace SailwindHandOverHand
                     through -= step * travel - taken;
                 }
                 if (most - step <= 1e-6f) want = 0f;
-                _scrollWait = -Mathf.Max(0f, want);
+                wait = -Mathf.Max(0f, want);
             }
             if (_endKnown)
                 slide = (_ref - refBefore) - (Tails.TailFor(next, tailTravel) - Tails.TailFor(before, tailTravel));
@@ -1384,14 +1429,14 @@ namespace SailwindHandOverHand
             if (_holdsLogged >= LoggedHolds) return;
             // A hold that moved no rope only when it ended by something other than letting go.
             bool letGo = _endWhy == null || _endWhy == "released" || _endWhy == "button up";
-            if (_metersIn == 0f && _metersOut == 0f && _metersRun == 0f && _metersScroll == 0f && letGo) return;
+            if (_metersIn == 0f && _metersOut == 0f && _metersRun == 0f && _metersScroll == 0f && _metersKey == 0f && letGo) return;
             _holdsLogged++;
             string name = _rope != null ? _rope.name : "rope";
             string why = string.IsNullOrEmpty(_endWhy) ? "ended" : _endWhy;
             why += BoatCamera.on ? (PlayerModelLink.Following() ? ", in the follow view" : ", in the ship camera") : "";
             Plugin.Log.LogInfo("Hold on " + name + ": hand out " + _handOut.ToString("0.00") + " m, in " + _handIn.ToString("0.00")
                 + " m; rope in " + _metersIn.ToString("0.00") + " m, out " + _metersOut.ToString("0.00") + " m, ran " + _metersRun.ToString("0.00")
-                + " m, by the wheel " + _metersScroll.ToString("0.00") + " m; travel " + _travelMeters.ToString("0.0") + " m; most load " + _loadSeen.ToString("0") + ", most pull " + _pullSeen.ToString("0.0")
+                + " m, by the wheel " + _metersScroll.ToString("0.00") + " m, by the key " + _metersKey.ToString("0.00") + " m; travel " + _travelMeters.ToString("0.0") + " m; most load " + _loadSeen.ToString("0") + ", most pull " + _pullSeen.ToString("0.0")
                 + "; ended: " + why + ".");
         }
 
@@ -1459,7 +1504,7 @@ namespace SailwindHandOverHand
             running = false;
             if (!_active || _winch == null || _rope == null || _pointer == null) return false;
             winch = _winch;
-            belay = _rope.transform.position;
+            belay = BelayPoint();
             hand = RopeHand(belay);
             running = _running;
             return true;
@@ -1484,6 +1529,7 @@ namespace SailwindHandOverHand
                 _movedFrame = Time.frameCount;
             }
             _active = false;
+            _tight = false;
             _running = false;
             _runOn = false;
             _scrollWait = 0f;
@@ -1551,7 +1597,7 @@ namespace SailwindHandOverHand
                 }
                 // The rope's tail draws this length when it can, as part of the round rope.
                 if (Tails.DrawsHeld(_winch)) HandRope.Conceal();
-                else HandRope.Draw(_rope.transform.position, RopeHand(_rope.transform.position));
+                else HandRope.Draw(BelayPoint(), RopeHand(BelayPoint()));
             }
             catch (Exception e)
             {

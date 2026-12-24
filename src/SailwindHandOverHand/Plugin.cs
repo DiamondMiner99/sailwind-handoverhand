@@ -13,7 +13,7 @@ namespace SailwindHandOverHand
         public const string PluginName = "Sailwind Hand Over Hand";
         // BepInEx 5 parses this as a strict System.Version. No SemVer suffixes, or the plugin
         // silently fails to load with no error.
-        public const string PluginVersion = "0.1.2";
+        public const string PluginVersion = "0.2.0";
 
         internal static ManualLogSource Log;
 
@@ -25,11 +25,15 @@ namespace SailwindHandOverHand
         internal static ConfigEntry<bool> RopeSwing;
         internal static ConfigEntry<bool> RopeFall;
         internal static ConfigEntry<bool> CrewHolds;
+        internal static ConfigEntry<bool> HookLeads;
         internal static ConfigEntry<float> HandReach;
         internal static ConfigEntry<float> MaxWalkDistance;
         internal static ConfigEntry<float> TravelScale;
         internal static ConfigEntry<bool> ScrollHaul;
         internal static ConfigEntry<float> ScrollMeters;
+        internal static ConfigEntry<bool> KeyHaul;
+        internal static ConfigEntry<KeyCode> HaulKey;
+        internal static ConfigEntry<float> HaulSpeed;
         internal static ConfigEntry<float> LoadMultiplier;
         internal static ConfigEntry<float> LoadFloor;
         internal static ConfigEntry<bool> WalkLoad;
@@ -53,6 +57,8 @@ namespace SailwindHandOverHand
                 "Let a rope you let go of, a coil you drop, and a coil that comes off its winch fall to the deck. Turned off, it lies on the deck at once.");
             CrewHolds = Config.Bind(General, "CrewHolds", true,
                 "With Sailwind Co-op and Sailwind Player Model, draw a rope a crewmate holds in their hands, lying where it lay and falling where they let it go. Turned off, Player Model draws a rope from the winch to their hand.");
+            HookLeads = Config.Bind(General, "HookLeads", true,
+                "Coil a rope and let go of right click while looking at an empty lamp hook on its boat, and the coil hangs there, the rope led to it along the deck from its winch, and worked from the hook. Turned off, every rope goes back to its winch and coils hang only on winches.");
             HandReach = Config.Bind(General, "HandReach", 0.6f, new ConfigDescription(
                 "How far in front of your eyes your hand is, in meters. Rope comes in as this point moves away from where the rope leaves the deck, and goes out as it moves back toward it.",
                 new AcceptableValueRange<float>(0.2f, 1.5f)));
@@ -63,10 +69,17 @@ namespace SailwindHandOverHand
                 "Scales how much rope you haul to move a sail from one end of its range to the other. Lower means fewer pulls.",
                 new AcceptableValueRange<float>(0.1f, 3f)));
             ScrollHaul = Config.Bind(General, "ScrollHaul", true,
-                "While you hold a rope, roll the mouse wheel toward you to haul it in hand over hand where you stand, and away from you to let it out, as with a mooring rope. The load slows it as it slows hauling by hand. Only in first person with nothing else in your hands, since the wheel zooms the ship camera and Player Model's follow view and works an item you carry.");
+                "While you hold a rope, roll the mouse wheel toward you to haul it in hand over hand where you stand, and away from you to let it out, as with a mooring rope, no faster than HaulSpeed. The load slows hauling as it does by hand. Only in first person with nothing else in your hands, since the wheel zooms the ship camera and Player Model's follow view and works an item you carry.");
             ScrollMeters = Config.Bind(General, "ScrollMeters", 0.3f, new ConfigDescription(
-                "How much rope one click of the mouse wheel hauls in or lets out, in meters (ScrollHaul).",
+                "How much rope one click of the mouse wheel hauls in or lets out, in meters (ScrollHaul). Under load a click hauls in less. However fast the wheel turns, the rope moves no faster than HaulSpeed.",
                 new AcceptableValueRange<float>(0.05f, 2f)));
+            KeyHaul = Config.Bind(General, "KeyHaul", false,
+                "While you hold a rope, hold HaulKey to haul it in hand over hand where you stand, at a steady pace (HaulSpeed), until you let go of the key. The load slows it as it slows hauling by hand.");
+            HaulKey = Config.Bind(General, "HaulKey", KeyCode.Mouse2,
+                "The key held to haul in a rope where you stand (KeyHaul). Mouse2 is the middle mouse button.");
+            HaulSpeed = Config.Bind(General, "HaulSpeed", 1f, new ConfigDescription(
+                "How fast the mouse wheel (ScrollHaul) and HaulKey (KeyHaul) haul a rope in when nothing pulls it, and the most the wheel lets out, in meters of rope per second. The load slows hauling. The bigger the sail, the more rope there is to haul, so a small sail comes in quickly and a tall one is quicker on its winch.",
+                new AcceptableValueRange<float>(0.1f, 3f)));
 
             LoadMultiplier = Config.Bind(Load, "LoadMultiplier", 1.25f, new ConfigDescription(
                 "How much the load on a rope slows hauling it: your walk away from the winch once the rope is taut and coming in (WalkLoad), and how fast the rope follows your hand; for a rope with no tail drawn, the rope itself. At 1 it slows you the way it slows the stock winch. Higher is harder.",
@@ -103,6 +116,7 @@ namespace SailwindHandOverHand
                 return;
             }
             WalkPatches.Install(harmony);
+            Tails.InstallSaving(harmony);
 
             Log.LogInfo(PluginName + " " + PluginVersion + " loaded.");
         }

@@ -4,6 +4,8 @@
     <AssemblyName>SailwindHandOverHand</AssemblyName>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <!-- The DLL names its source by the project, not by where it is on the disk. -->
+    <PathMap>$(MSBuildProjectDirectory)=/SailwindHandOverHand</PathMap>
   </PropertyGroup>
 
   <!-- Never copy the referenced game/BepInEx assemblies into the build output. -->

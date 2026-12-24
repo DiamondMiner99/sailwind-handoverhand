@@ -47,7 +47,7 @@ namespace SailwindHandOverHand
     /// session and leave hauling alone: a click on the winch takes hold again, with the winch controls on mouse, and Grip
     /// draws HandRope's strip.
     /// </summary>
-    internal static class Tails
+    internal static partial class Tails
     {
         // Rope past the belay with the rope all the way out.
         private const float SpareMeters = 5f;
@@ -82,7 +82,8 @@ namespace SailwindHandOverHand
         private const float JumpMeters = 3f;
         private const float ShowDistance = 60f;
         private const float ScanSeconds = 2f;
-        // A rope let go of falls to the deck in pieces this long, wandering up to WanderMeters to either side.
+        // A rope's loose end lies out in pieces this long (AppendLoose); a rope let go of wanders up to WanderMeters to
+        // either side as it lies (LayTo).
         private const float DeckStep = 0.2f;
         private const float WanderMeters = 0.12f;
         // Slack rope from a winch comes down onto the deck this far along it at most.
@@ -464,6 +465,28 @@ namespace SailwindHandOverHand
             public List<float> FallTime, FallSettle;
             // The rope's length the fall was laid out for.
             public float FallMeters;
+            // Led to a lamp hook (Leads): the hook, where it holds the rope as last seen (Frame space), the way out from
+            // what it is on (level, Frame space), and the rope's run along the deck from under the winch to under the hook
+            // (Frame space, its last point under the hook). The rope past the hook is the tail as at a winch: every
+            // drawing of it starts at the hook, and the run is drawn in front of it (Commit), as rope the hook adds.
+            public ShipItemLampHook Lead;
+            public Vector3 LeadHookLocal, LeadOutLocal;
+            public readonly List<Vector3> LeadPath = new List<Vector3>();
+            // The run pulled tight (Frame space): from the belay to the hook, round what stands between (FindTaut), empty until
+            // it is first needed; and how far the run is drawn from lying (0) to tight (1), EaseLead.
+            public readonly List<Vector3> LeadTight = new List<Vector3>();
+            public float LeadPull;
+            // Where in LeadPath the rope from the winch first lies on the deck, past a rail's edge (FootIndex).
+            public int LeadFoot;
+            // Taken hold of from its coil on the hook: the coil stays hung while the rope is worked (BuildHookHeld), and
+            // let go near the hook, it is all coiled on it again (LetGo). HookTaken for the whole hold, HookHeld while the coil
+            // has rope enough to hang there.
+            public bool HookTaken, HookHeld;
+            // Where the hook's point is in Drawn (the run before it is not taken hold of), 0 with no lead.
+            public int DrawnLead;
+            // The boat's saved object and the winch's place among its winches, for saving the lead (LeadIds).
+            public Transform Root;
+            public int SavedBoat = -1, SavedWinch = -1;
         }
 
         /// <summary>The knot at a rope's end (AddKnot): none, hanging, lying on the deck, or past the end in the hand.</summary>
@@ -747,7 +770,10 @@ namespace SailwindHandOverHand
             t.WinchHeap.Clear();
             t.HeldHeap.Clear();
             t.Landed = false;
-            if (keep) KeepLay(t, along);
+            // Taken from its coil on a lamp hook: the coil stays hung, paying out and taking back as the rope is worked
+            // (BuildHookHeld).
+            t.HookTaken = t.HookHeld = _who == null && t.Hung && Led(t);
+            if (keep && !t.HookHeld) KeepLay(t, along);
             t.Hung = false;
             t.HeldStart = true;
             t.Dirty = true;
@@ -772,6 +798,8 @@ namespace SailwindHandOverHand
                 Tail t;
                 if (!_tails.TryGetValue(winch, out t) || !Intact(t) || t.Go == null || ReferenceEquals(t, _coiling) || !Visible(t, Me()))
                     return false;
+                // Led to a lamp hook here, it is not drawn in a crewmate's hand: their machine does not have the lead.
+                if (Led(t)) return false;
                 CrewHold c;
                 bool live = _crew.TryGetValue(winch, out c) && Time.frameCount - c.Frame <= 2;
                 if (live && !ReferenceEquals(c.Holder, holder)) return false;
@@ -811,7 +839,7 @@ namespace SailwindHandOverHand
             Tail t = _coiling;
             if (_stoodDown || t == null || !Intact(t)) return false;
             winch = t.Winch;
-            belay = t.Rope.transform.position;
+            belay = BelayOf(t);
             hand = HandPosition();
             coiled = _coiled;
             return true;
@@ -840,6 +868,8 @@ namespace SailwindHandOverHand
                 Tail t;
                 if (!_tails.TryGetValue(winch, out t) || !Intact(t) || t.Go == null || t.Hung || ReferenceEquals(t, _coiling))
                     return -1f;
+                // Led to a lamp hook here, it is not drawn in a crewmate's hand: their machine does not have the lead.
+                if (Led(t)) return -1f;
                 CrewHold hauled;
                 if (_crew.TryGetValue(winch, out hauled) && Time.frameCount - hauled.Frame <= 2) return -1f;
                 CrewHold c;
@@ -951,7 +981,7 @@ namespace SailwindHandOverHand
         /// <summary>A crewmate's hold drawn as the player's own is (BuildHeld), taken where they took it the first time.</summary>
         private static void BuildCrew(Tail t, CrewHold c, float meters, float sign)
         {
-            Vector3 belay = t.Rope.transform.position;
+            Vector3 belay = BelayOf(t);
             Vector3 deck;
             _who = c;
             try
@@ -1043,23 +1073,38 @@ namespace SailwindHandOverHand
             {
                 Tail t;
                 if (!_tails.TryGetValue(winch, out t) || !Intact(t)) return null;
+                // A lead to a lamp hook is this machine's own. For the crew, a coil on the hook hangs on its winch, and rope let
+                // go of past the hook lies from the winch along the run to it.
+                List<Vector3> path = t.Path;
+                int foot = t.FootIndex, mid = t.MidIndex;
+                bool guessed = t.PathGuessed, fits = t.MidFits;
+                float midMeters = t.MidMeters;
+                if (Led(t) && !t.Hung && t.LeadPath.Count > 0)
+                {
+                    path = _moved;
+                    SyncPile(t);
+                    JoinRun(t, path, out foot, out mid);
+                    // A coil moved or made smaller for them lies in a heap: whether it fits flat there was not looked at.
+                    if (FitRun(t, path, ref foot, ref mid, ref midMeters)) fits = false;
+                    guessed = false;
+                }
                 using (var stream = new System.IO.MemoryStream())
                 using (var w = new System.IO.BinaryWriter(stream))
                 {
                     w.Write(LayFormat);
-                    w.Write((byte)((t.Hung ? 1 : 0) | (t.PathGuessed ? 2 : 0) | (t.EndDropped ? 4 : 0) | (t.MidFits ? 8 : 0)));
+                    w.Write((byte)((t.Hung ? 1 : 0) | (guessed ? 2 : 0) | (t.EndDropped ? 4 : 0) | (fits ? 8 : 0)));
                     w.Write(t.Seed);
                     w.Write(t.PileMeters);
                     w.Write(t.RestLength);
-                    w.Write(t.FootIndex);
-                    w.Write(t.MidIndex);
-                    w.Write(t.MidMeters);
+                    w.Write(foot);
+                    w.Write(mid);
+                    w.Write(midMeters);
                     WriteVector(w, t.MidWayLocal);
                     WriteVector(w, t.MidSlope);
                     WriteVector(w, t.EndWayLocal);
-                    int count = Mathf.Min(t.Path.Count, MostLayPoints);
+                    int count = Mathf.Min(path.Count, MostLayPoints);
                     w.Write((ushort)count);
-                    for (int i = 0; i < count; i++) WriteVector(w, t.Path[i]);
+                    for (int i = 0; i < count; i++) WriteVector(w, path[i]);
                     w.Flush();
                     return stream.ToArray();
                 }
@@ -1083,6 +1128,8 @@ namespace SailwindHandOverHand
             {
                 Tail t;
                 if (!_tails.TryGetValue(winch, out t) || !Intact(t)) return false;
+                // Led to a lamp hook here: a crewmate's lay has no lead, and would lay the rope from the winch.
+                if (Led(t)) return false;
                 CrewHold c;
                 if (Grip.Holds(winch) || ReferenceEquals(t, _coiling) || (_crew.TryGetValue(winch, out c) && Time.frameCount - c.Frame <= 2)
                     || (_crewCoils.TryGetValue(winch, out c) && Time.frameCount - c.Frame <= 2))
@@ -1180,6 +1227,16 @@ namespace SailwindHandOverHand
             {
                 Tail t;
                 if (!_tails.TryGetValue(winch, out t) || !Intact(t)) return;
+                // Taken from its coil on a lamp hook and let go within reach of the hook: all of it goes back on the coil,
+                // what was hauled in with it. Further off, it lies where it is let go, the coil with it.
+                bool fromHook = t.HookTaken && _who == null;
+                t.HookTaken = t.HookHeld = false;
+                if (fromHook && Led(t) && Vector3.Distance(HandPosition(), BelayOf(t)) <= HangReach)
+                {
+                    Hang(t);
+                    t.LaySend = true;
+                    return;
+                }
                 float radius = Radius(t);
                 Vector3 belayDeck = BelayDeck(t, radius);
                 t.Path.Clear();
@@ -1330,8 +1387,11 @@ namespace SailwindHandOverHand
                         t.TileRate = 0f;
                         t.SwingRoomAt = 0f;
                         if (Intact(t)) Hang(t);
-                        // What is fitted on the boat may have changed, and with it which coils crowd which.
+                        // What is fitted on the boat may have changed, and with it which coils crowd which, its winches' places
+                        // among the rest (LeadIds), and what stands in the way of a run to a lamp hook.
                         t.AsideLooked = false;
+                        t.SavedBoat = t.SavedWinch = -1;
+                        if (Intact(t)) ReLayLead(t);
                     }
                     _nextScan = 0f;
                     // A shipyard can swap a boat out for another.
@@ -1344,6 +1404,8 @@ namespace SailwindHandOverHand
                     Readout(null);
                     return;
                 }
+                // A lamp hook picked up or given a lantern lets its rope go back to its winch.
+                CheckLeads();
                 if (Time.unscaledTime >= _nextScan) Scan();
                 // A winch whose open side or rail edge could not be told yet (its part inactive, its colliders not there,
                 // or the edge search's share of this frame used up) is tried again each frame for a while, then on Scan.
@@ -1358,6 +1420,10 @@ namespace SailwindHandOverHand
 
                 if (_coiling != null)
                 {
+                    // A finished coil carried further than it was, on its way to a lamp hook: as much rope added as it needs to
+                    // keep its size.
+                    _carryExtra = _carryFrom >= 0f && Plugin.HookLeads.Value && Intact(_coiling)
+                        ? Mathf.Clamp(Vector3.Distance(BelayOf(_coiling), CoilHand()) - _carryFrom, 0f, MostCarry) : 0f;
                     // Kept on into the game's ship camera and Player Model's follow view, as a hold is, the hand going with the
                     // body (the game parents the pointer to it there). A coil is started only in first person (Pick).
                     bool keep = _coiling.Frame != null && _coiling.Winch != null && _coiling.Rope != null && _mouse != null
@@ -1365,9 +1431,14 @@ namespace SailwindHandOverHand
                         && _mouse.GetHeldItem() == null
                         && !Worked(_coiling) && !PointerBusy()
                         && Visible(_coiling, Me())
-                        // A rope too short to reach from its winch to the hand slips out of it.
-                        && Vector3.Distance(_coiling.Rope.transform.position, CoilHand()) <= Meters(_coiling);
-                    if (keep) _coiled += CoilSpeed * Time.deltaTime;
+                        // A rope too short to reach from its winch (or lamp hook) to the hand slips out of it.
+                        && Vector3.Distance(BelayOf(_coiling), CoilHand()) <= Meters(_coiling);
+                    if (keep)
+                    {
+                        _coiled += CoilSpeed * Time.deltaTime;
+                        // The lamp hook a finished coil would hang on, outlined.
+                        ShowAimedHook(_coiling);
+                    }
                     // Only letting go of right click hangs a coil, in first person or either camera view; a menu, a bed or
                     // the rope slipping drops it.
                     else FinishCoil(!GameInput.GetKey(InputName.Activate) && !Grip.IsBlocked());
@@ -1380,6 +1451,8 @@ namespace SailwindHandOverHand
                     {
                         _coiling = t;
                         _coiled = 0f;
+                        _carryFrom = -1f;
+                        _carryExtra = 0f;
                         _handCoil.Forget();
                         t.Dirty = true;
                     }
@@ -1452,6 +1525,7 @@ namespace SailwindHandOverHand
                     StockTexture(t, out u0, out sign);
                     // The texture's density is kept once measured (StockTexture); rebuilt when it is first, or is again.
                     if (sign != t.BuiltSign || Mathf.Abs(t.UPerMeter - t.BuiltUPerMeter) > 0.05f * t.BuiltUPerMeter) t.Dirty = true;
+                    if (Led(t)) EaseLead(t);
 
                     float meters = Meters(t);
                     GPButtonRopeWinch heldWinch;
@@ -1597,7 +1671,7 @@ namespace SailwindHandOverHand
             float tall = t.SwingLength / 0.55f;
             foreach (var o in _tails.Values)
             {
-                if (ReferenceEquals(o, t) || !o.Hung || o.Aside || o.Go == null || !Intact(o) || !ReferenceEquals(o.Frame, t.Frame))
+                if (ReferenceEquals(o, t) || !o.Hung || o.Aside || Led(o) || o.Go == null || !Intact(o) || !ReferenceEquals(o.Frame, t.Frame))
                     continue;
                 // From where it swings (its top as drawn), or its hook.
                 Vector3 d = t.Frame.TransformPoint(o.SwingBuilt ? o.SwingPivotLocal : o.HookLocal) - hook;
@@ -1654,6 +1728,7 @@ namespace SailwindHandOverHand
             foreach (var w in _gone)
             {
                 Tail t = _tails[w];
+                KeepLead(t);
                 // Its neighbors' coils may have room now.
                 Recrowd(t);
                 if (ReferenceEquals(t, _coiling)) _coiling = null;
@@ -1678,6 +1753,13 @@ namespace SailwindHandOverHand
                 if (t.Hung && CoilDeck(t)) t.Dirty = true;
                 if (t.DeckFound) continue;
                 float radius = Radius(t);
+                if (Led(t))
+                {
+                    // Its tail lies from the hook; only its run starts from the deck under the winch.
+                    WinchDeck(t, radius);
+                    if (t.DeckFound) ReLayLead(t);
+                    continue;
+                }
                 Vector3 deck = BelayDeck(t, radius);
                 if (!t.DeckFound) continue;
                 if (t.PathGuessed && t.Path.Count > 0)
@@ -1716,6 +1798,8 @@ namespace SailwindHandOverHand
             // there until the next scan.
             foreach (var t in _tails.Values)
                 if (t.Hung && !t.AsideLooked && Intact(t) && CoilDeck(t)) t.Dirty = true;
+            // Leads from the save, once their ropes and hooks are here.
+            ApplySavedLeads();
         }
 
         // The boats in the scene as last looked for (Scan), and when they are looked for again.
@@ -1734,6 +1818,8 @@ namespace SailwindHandOverHand
         private static void ReLayOverEdge(Tail t, Vector3 belayDeck, float radius)
         {
             if (t.Hung || ReferenceEquals(t, _coiling) || Grip.Holds(t.Winch) || t.Path.Count == 0) return;
+            // Led to a lamp hook, its rope lies from the hook, not over the winch's rail.
+            if (Led(t)) return;
             t.Path[0] = t.Frame.InverseTransformPoint(belayDeck);
             if (t.Path.Count == 1)
             {
@@ -1794,7 +1880,8 @@ namespace SailwindHandOverHand
             HangPoints(t, t.Winch, t.Frame);
             // An edge found now, moved or lost, under a rope already lying on deck from it: the rope is laid again for it.
             bool changed = t.HasEdge ? !hadEdge || (t.EdgeLocal - edge).sqrMagnitude > 1e-6f : hadEdge;
-            if (changed && t.DeckFound) ReLayOverEdge(t, BelayDeck(t, Radius(t)), Radius(t));
+            if (changed && Led(t)) ReLayLead(t);
+            else if (changed && t.DeckFound) ReLayOverEdge(t, BelayDeck(t, Radius(t)), Radius(t));
             bool moved = (t.HookLocal - hook).sqrMagnitude > 1e-6f;
             if (moved && t.Hung) CoilDeck(t);
             if (moved || t.SideKnown) t.Dirty = true;
@@ -2331,7 +2418,8 @@ namespace SailwindHandOverHand
             // Where the rope first lies on the deck (the pile under the winch, RestingPoints): from the start, unless the
             // drop over the edge below finds its foot.
             t.FootIndex = 0;
-            if (!t.HasEdge) return from;
+            // Led to a lamp hook, the rope lies from the deck under the hook.
+            if (!t.HasEdge || Led(t)) return from;
             Vector3 up = t.Frame.up;
             Vector3 edge = t.Frame.TransformPoint(t.EdgeLocal);
             // From the edge's top, or from higher (a block the drum stands on); from lower, the rope is already off it.
@@ -2867,8 +2955,8 @@ namespace SailwindHandOverHand
             if (aimed == null || !_tails.TryGetValue(aimed, out t) || t.Hung || !t.Renderer.enabled || !Intact(t) || Worked(t)
                 || Faults.IsStock(aimed))
                 return null;
-            // Out of the rope's reach from the winch, the coil would slip from the hand at once (Tick).
-            return Vector3.Distance(t.Rope.transform.position, HandPosition()) <= Meters(t) ? t : null;
+            // Out of the rope's reach from the winch (or lamp hook), the coil would slip from the hand at once (Tick).
+            return Vector3.Distance(BelayOf(t), HandPosition()) <= Meters(t) ? t : null;
         }
 
         /// <summary>
@@ -2900,6 +2988,12 @@ namespace SailwindHandOverHand
         {
             Tail t = _coiling;
             _coiling = null;
+            // The rope added to carry it is gone (Meters goes by _coiling, now cleared): hung on a lamp hook, the hook adds
+            // its run instead. Dropped, the coil is the size it was carried at, as near the feet as its rope goes (below).
+            bool carried = _carryExtra > 0.01f && Intact(t);
+            float carriedSize = carried ? Mathf.Max(0f, TailFor(t.Rope) - _carryFrom) : 0f;
+            _carryFrom = -1f;
+            _carryExtra = 0f;
             if (GameInput.GetKey(InputName.Activate)) _rightKept = true;
             if (t == null) return;
             // However it ends, the coil lies or hangs a new way, which goes out to the crew once it rests.
@@ -2926,7 +3020,7 @@ namespace SailwindHandOverHand
                 _pickIndex = _drawnPickIndex;
             }
             _drawnTail = null;
-            float coiled = _coiled;
+            float coiled = Mathf.Max(_coiled, carriedSize);
             _coiled = 0f;
             t.Dirty = true;
             t.MidIndex = -1;
@@ -2937,8 +3031,27 @@ namespace SailwindHandOverHand
                 Vector3.Distance(hand, t.Winch.transform.position));
             // Let go a moment early: the last of it comes up as the coil goes on the winch.
             if (!complete && _coilLeft <= CoilSpeed * HangLeeway && coiled >= CoilSpeed * HangLeeway) complete = true;
+            if (mayHang && complete)
+            {
+                // Looking at an empty lamp hook on its boat: hung there, the rope led to it from its winch. Near the lamp
+                // hook it is led to already: hung on it again, unless its winch is looked at or nearer the hand.
+                ShipItemLampHook hook = AimedHook(t, hand);
+                float nearHook = Led(t) ? Vector3.Distance(hand, BelayOf(t)) : float.MaxValue;
+                bool atWinch = nearWinch <= HangReach && (nearWinch < nearHook
+                    || (_mouse != null && _pointedAt != null && ReferenceEquals(_pointedAt(_mouse), t.Winch)));
+                if ((hook != null && (ReferenceEquals(hook, t.Lead) || LeadTo(t, hook)))
+                    || (hook == null && nearHook <= HangReach && !atWinch))
+                {
+                    Hang(t);
+                    if (UISoundPlayer.instance != null) UISoundPlayer.instance.PlayUISound(UISounds.winchClick, 0.33f, 1f);
+                    return;
+                }
+                LogHookMiss(t, hand);
+            }
             if (mayHang && complete && nearWinch <= HangReach)
             {
+                // Hung back on its winch, a rope led to a lamp hook is led there no more.
+                ClearLead(t);
                 Hang(t);
                 if (UISoundPlayer.instance != null) UISoundPlayer.instance.PlayUISound(UISounds.winchClick, 0.33f, 1f);
                 return;
@@ -2972,7 +3085,23 @@ namespace SailwindHandOverHand
             Vector3 from = OverEdge(t, belayDeck, radius, !aboard);
             if (!aboard) return;
             Vector3 feet = Feet(t, radius);
-            LayTo(t, from, feet, radius);
+            float most = float.MaxValue;
+            if (carried)
+            {
+                // Carried further than its rope reaches: as near the feet as leaves at least half of the coil.
+                most = Mathf.Max(0f, meters - Vector3.Distance(BelayOf(t), belayDeck) - Laid(t, 0) - coiled * 0.5f);
+                feet = WithinRope(t, from, feet, most, radius);
+            }
+            int run = t.Path.Count - 1;
+            for (int tries = 0; ; tries++)
+            {
+                LayTo(t, from, feet, radius);
+                // Round and over what is in the way takes more rope than straight there: nearer, then.
+                float laid = Laid(t, run);
+                if (tries == 3 || laid <= most * 1.02f || feet == from) break;
+                t.Path.RemoveRange(run + 1, t.Path.Count - run - 1);
+                feet = WithinRope(t, from, feet, Vector3.Distance(from, feet) * most / laid, radius);
+            }
             int mid = t.Path.Count - 1;
             if (_end.Count > 0)
             {
@@ -3002,6 +3131,34 @@ namespace SailwindHandOverHand
             t.MidIndex = mid;
             t.MidMeters = coiled;
             SetMid(t, radius, meters);
+        }
+
+        /// <summary>How much rope lies along Path from its point first on, in meters.</summary>
+        private static float Laid(Tail t, int first)
+        {
+            float total = 0f;
+            for (int i = first + 1; i < t.Path.Count; i++)
+                total += Vector3.Distance(t.Frame.TransformPoint(t.Path[i - 1]), t.Frame.TransformPoint(t.Path[i]));
+            return total;
+        }
+
+        /// <summary>
+        /// On the deck along the way from from to to, no further than most meters of rope lies (a tenth more than straight,
+        /// for its curves, LayTo): to itself when that reaches, or from when no deck is found nearer.
+        /// </summary>
+        private static Vector3 WithinRope(Tail t, Vector3 from, Vector3 to, float most, float radius)
+        {
+            float lies = Vector3.Distance(from, to) * 1.1f;
+            if (lies <= most) return to;
+            Vector3 up = t.Frame.up;
+            float share = lies > 1e-3f ? Mathf.Clamp01(most / lies) : 0f;
+            for (int k = 4; k >= 1; k--)
+            {
+                Vector3 deck;
+                if (TryDeck(t, Vector3.Lerp(from, to, share * k / 4f) - up * radius, 0.5f, 2.5f, out deck, true))
+                    return deck + up * radius;
+            }
+            return from;
         }
 
         /// <summary>
@@ -3095,7 +3252,7 @@ namespace SailwindHandOverHand
             {
                 // Coiled down on the deck, it pays out of the coil, or takes more onto it, where it lies (AsidePoints), until
                 // too little is left to reach it from the winch.
-                if (t.Aside && Meters(t) > AsideReach(t)) t.HungLength = now;
+                if (t.Aside && !Led(t) && Meters(t) > AsideReach(t)) t.HungLength = now;
                 else Capsize(t);
             }
         }
@@ -3121,6 +3278,14 @@ namespace SailwindHandOverHand
             Vector3 belayDeck = BelayDeck(t, Radius(t));
             t.Path.Add(t.Frame.InverseTransformPoint(belayDeck));
             t.PathGuessed = !t.DeckFound;
+            if (Led(t))
+            {
+                // Off its lamp hook, onto the deck under it.
+                t.PathGuessed = false;
+                t.Dirty = true;
+                StartFall(t);
+                return;
+            }
             if (t.Aside)
             {
                 // Coiled down at a low winch's foot with too little left to reach it (WatchHung): what is left lies out from
@@ -3182,6 +3347,8 @@ namespace SailwindHandOverHand
                 complete = _coiled >= most - 0.01f;
                 _coilLeft = most - _coiled;
                 rest = most - _coiled;
+                // Finished: carried on at this size from here (Meters, _carryExtra).
+                if (complete && _carryFrom < 0f && ReferenceEquals(t, _coiling)) _carryFrom = toHand;
             }
             PickUp(t, hand, Feet(t, Radius(t)), rest);
             _drop.Clear();
@@ -3258,6 +3425,13 @@ namespace SailwindHandOverHand
         /// </summary>
         private static void BuildHeld(Tail t, float meters, Vector3 belay, Vector3 hand, float sign)
         {
+            // Taken from its coil on a lamp hook: the coil stays hung while it has rope; once the rope past the hand is all
+            // out of it, it comes off the hook and the rope is held as any other is, until there is rope for it again.
+            if (t.HookTaken && _who == null)
+            {
+                t.HookHeld = BuildHookHeld(t, meters, belay, hand, sign);
+                if (t.HookHeld) return;
+            }
             float radius = Radius(t);
             Vector3 up = t.Frame.up;
             _pts.Clear();
@@ -3508,7 +3682,7 @@ namespace SailwindHandOverHand
             float meters = Meters(t);
             if (t.Hung)
             {
-                if (!t.Aside) Capsize(t);
+                if (!t.Aside || Led(t)) Capsize(t);
                 along = -1f;
             }
             _layPts.Clear();
@@ -3770,18 +3944,22 @@ namespace SailwindHandOverHand
 
         /// <summary>
         /// Adds a straight run along the deck from from (not added) to to (added, always), in RunStep pieces, each on the
-        /// deck within a step of the line.
+        /// deck within a step of the line's ends.
         /// </summary>
         private static void AppendRun(Tail t, List<Vector3> pts, Vector3 from, Vector3 to, float radius)
         {
             Vector3 up = t.Frame.up;
             float length = Vector3.Distance(from, to);
             int pieces = Mathf.Clamp(Mathf.CeilToInt(length / RunStep), 1, MostRunPieces);
+            // Between two decks, from a step above the higher to a step below the lower.
+            float rise = Vector3.Dot(to - from, up);
             for (int i = 1; i < pieces; i++)
             {
-                Vector3 p = Vector3.Lerp(from, to, (float)i / pieces);
+                float f = (float)i / pieces;
+                Vector3 p = Vector3.Lerp(from, to, f);
                 Vector3 onDeck;
-                if (TryDeck(t, p - up * radius, StepHeight, StepHeight, out onDeck, true)) p = onDeck + up * radius;
+                if (TryDeck(t, p - up * radius, StepHeight + Mathf.Max(-rise * f, rise * (1f - f)),
+                    StepHeight + Mathf.Max(rise * f, -rise * (1f - f)), out onDeck, true)) p = onDeck + up * radius;
                 pts.Add(p);
             }
             pts.Add(to);
@@ -3962,12 +4140,17 @@ namespace SailwindHandOverHand
         /// <summary>Adds the rope lying on the deck from a (not added) to b, in a few pieces, each on the deck under it.</summary>
         private static void AppendOnDeck(Tail t, List<Vector3> pts, Vector3 a, Vector3 b, Vector3 up, float radius)
         {
-            int pieces = Mathf.Clamp(Mathf.CeilToInt(Vector3.Distance(a, b) / 0.4f), 1, 10);
+            int pieces = Mathf.Clamp(Mathf.CeilToInt(Vector3.Distance(a, b) / 0.2f), 1, 16);
+            // From no higher than a step above the higher end, so a piece passing under or beside something is not drawn up
+            // onto it.
+            float rise = Vector3.Dot(b - a, up);
             for (int i = 1; i <= pieces; i++)
             {
-                Vector3 p = Vector3.Lerp(a, b, (float)i / pieces);
+                float f = (float)i / pieces;
+                Vector3 p = Vector3.Lerp(a, b, f);
                 Vector3 deck;
-                if (i < pieces && TryDeck(t, p - up * radius, 0.3f, 0.4f, out deck)) p = deck + up * radius;
+                if (i < pieces && TryDeck(t, p - up * radius, StepHeight + Mathf.Max(-rise * f, rise * (1f - f)),
+                    Mathf.Max(0.4f, StepHeight + Mathf.Max(rise * f, -rise * (1f - f))), out deck)) p = deck + up * radius;
                 pts.Add(p);
             }
         }
@@ -4040,29 +4223,116 @@ namespace SailwindHandOverHand
             // A shallow curve sagging h is about 8 h^2 / 3 span longer than straight.
             float sag = Mathf.Sqrt(3f * span * slack / 8f);
             Vector3 control = (belay + hand) * 0.5f - up * (2f * sag);
-            const int pieces = 16;
-            float length = 0f;
+            const int pieces = 24;
+            int first = pts.Count;
+            _slackHeld.Clear();
+            Transform visual, walk;
+            bool look = DeckSpace(t, out visual, out walk), lies = false;
             Vector3 prev = belay;
+            float at = 0f;
             for (int i = 1; i <= pieces; i++)
             {
                 float f = (float)i / pieces;
-                Vector3 q = (1f - f) * (1f - f) * belay + 2f * (1f - f) * f * control + f * f * hand;
-                if (i < pieces)
+                Vector3 q = SlackAt(belay, control, hand, f), sagged = q;
+                bool held = look && i < pieces && SlackLies(visual, walk, belay, hand, f, up, radius, ref q);
+                if (look && !held && !lies)
                 {
-                    float h = Vector3.Dot(q, up);
-                    float straight = Vector3.Dot(Vector3.Lerp(belay, hand, f), up) + 0.02f;
-                    Vector3 under;
-                    if (TryDeck(t, q, Mathf.Max(0.02f, straight - h), 3f, out under, true))
+                    // Something thin between two points that both hang clear (a rail): over it, wherever along the piece it
+                    // is, so it is not found and lost as the hand moves.
+                    Vector3 step = sagged - prev, hit;
+                    float far = step.magnitude;
+                    float d = far > 1e-4f ? CastOnBoat(visual, walk, prev, step / far, far, out hit) : float.MaxValue;
+                    if (d < float.MaxValue)
                     {
-                        float below = Vector3.Dot(under, up) + radius - h;
-                        if (below > 0f) q += up * below;
+                        float over = Mathf.Lerp(at, f, Mathf.Clamp01((d + 0.01f) / far));
+                        Vector3 top = SlackAt(belay, control, hand, over);
+                        if (over < f && SlackLies(visual, walk, belay, hand, over, up, radius, ref top))
+                        {
+                            pts.Add(top);
+                            _slackHeld.Add(true);
+                        }
                     }
                 }
-                length += Vector3.Distance(prev, q);
                 pts.Add(q);
-                prev = q;
+                _slackHeld.Add(held);
+                lies = held;
+                prev = sagged;
+                at = f;
+            }
+            DrapeSlack(pts, first, belay, hand, up);
+            float length = 0f;
+            prev = belay;
+            for (int i = first; i < pts.Count; i++)
+            {
+                length += Vector3.Distance(prev, pts[i]);
+                prev = pts[i];
             }
             return length;
+        }
+
+        // Which of the slack's points lie on the boat (AppendSlack), reused.
+        private static readonly List<bool> _slackHeld = new List<bool>();
+        // Rope lying over a rail or an edge comes down from it to either side no steeper than this.
+        private const float DrapeSlope = 0.6f;
+
+        private static Vector3 SlackAt(Vector3 belay, Vector3 control, Vector3 hand, float f)
+        {
+            return (1f - f) * (1f - f) * belay + 2f * (1f - f) * f * control + f * f * hand;
+        }
+
+        /// <summary>
+        /// Raises q, the slack's point f of the way from belay to hand, onto what of the boat it sags into, looked for from
+        /// where the rope would run pulled straight. Whether it did.
+        /// </summary>
+        private static bool SlackLies(Transform visual, Transform walk, Vector3 belay, Vector3 hand, float f, Vector3 up, float radius,
+            ref Vector3 q)
+        {
+            float above = Mathf.Max(0.02f, Vector3.Dot(Vector3.Lerp(belay, hand, f) - q, up) + 0.02f);
+            Vector3 under;
+            if (CastOnBoat(visual, walk, q + up * above, -up, above + 3f, out under) == float.MaxValue) return false;
+            float below = Vector3.Dot(under - q, up) + radius;
+            if (below <= 0f) return false;
+            q += up * below;
+            return true;
+        }
+
+        /// <summary>
+        /// The slack's points from first on, either side of those that lie on something, raised to come down from it as
+        /// draped rope does (DrapeSlope), not hang on as if it were not there with one point standing up on a rail; never
+        /// above the rope pulled straight.
+        /// </summary>
+        private static void DrapeSlack(List<Vector3> pts, int first, Vector3 belay, Vector3 hand, Vector3 up)
+        {
+            if (!_slackHeld.Contains(true)) return;
+            Vector3 flat = Vector3.ProjectOnPlane(hand - belay, up);
+            float span = flat.sqrMagnitude;
+            // Nearly straight up and down: there is no side to come down on.
+            if (span < 0.01f) return;
+            float rise = Vector3.Dot(hand - belay, up);
+            for (int way = 1; way >= -1; way -= 2)
+            {
+                bool over = false;
+                float height = 0f;
+                Vector3 last = belay;
+                for (int n = 0; n < pts.Count - first; n++)
+                {
+                    int i = way > 0 ? first + n : pts.Count - 1 - n;
+                    Vector3 p = pts[i];
+                    float h = Vector3.Dot(p - belay, up);
+                    if (over) height -= DrapeSlope * Vector3.ProjectOnPlane(p - last, up).magnitude;
+                    last = p;
+                    if (_slackHeld[i - first] && (!over || h >= height))
+                    {
+                        over = true;
+                        height = h;
+                        continue;
+                    }
+                    if (!over || i == pts.Count - 1) continue;
+                    float straight = rise * Mathf.Clamp01(Vector3.Dot(p - belay, flat) / span);
+                    float to = Mathf.Min(height, straight);
+                    if (to > h) pts[i] = p + up * (to - h);
+                }
+            }
         }
 
         /// <summary>
@@ -4251,7 +4521,9 @@ namespace SailwindHandOverHand
             t.Falling = false;
             if (_fallDown || !Plugin.RopeFall.Value || t.Go == null || t.Renderer == null || !t.Renderer.enabled) return;
             int body = Mathf.Min(t.DrawnBody, t.Drawn.Count);
-            if (body < 2) return;
+            // Led to a lamp hook, the run to it stays where it is and the rope falls from the hook on.
+            int first = Led(t) ? Mathf.Clamp(t.DrawnLead, 0, body) : 0;
+            if (body - first < 2) return;
             if (t.FallSource == null)
             {
                 t.FallSource = new List<Vector3>();
@@ -4264,7 +4536,7 @@ namespace SailwindHandOverHand
             bool swung = t.DrawnSwingFrom >= 0 && t.SwingBuilt && t.SwingGo != null;
             Quaternion turn = swung ? t.SwingGo.transform.localRotation : Quaternion.identity;
             t.FallSource.Clear();
-            for (int i = 0; i < body; i++)
+            for (int i = first; i < body; i++)
             {
                 Vector3 local = t.Drawn[i];
                 if (swung && i >= t.DrawnSwingFrom && (i < t.DrawnSwingTo || (i == t.DrawnSwingTo && i == t.Drawn.Count - 1)))
@@ -4275,9 +4547,10 @@ namespace SailwindHandOverHand
             // own knot takes that much again, Commit).
             if (t.DrawnKnot > 0f && t.Frame != null)
             {
-                Vector3 end = t.FallSource[body - 1];
+                int last = t.FallSource.Count - 1;
+                Vector3 end = t.FallSource[last];
                 Vector3 on = Vector3.zero;
-                for (int i = body - 2; i >= 0 && on.sqrMagnitude < 1e-10f; i--) on = end - t.FallSource[i];
+                for (int i = last - 1; i >= 0 && on.sqrMagnitude < 1e-10f; i--) on = end - t.FallSource[i];
                 if (on.sqrMagnitude >= 1e-10f)
                     t.FallSource.Add(end + on.normalized * (t.DrawnKnot / Mathf.Max(1e-3f, t.Frame.lossyScale.x)));
             }
@@ -4493,9 +4766,15 @@ namespace SailwindHandOverHand
         {
             float radius = Radius(t);
             Vector3 up = t.Frame.up;
-            Vector3 belay = t.Rope.transform.position;
+            // From the winch, or from the lamp hook it is led to (its run there is drawn in front of it, Commit).
+            Vector3 belay = BelayOf(t);
             pts.Add(belay);
             int touch = 1;
+            if (t.Hung && Led(t))
+            {
+                HookHungPoints(t, meters, radius, pts);
+                return touch;
+            }
             if (t.Hung && t.Aside)
             {
                 // Coiled down on the deck beside a winch with no room under it.
@@ -4625,7 +4904,8 @@ namespace SailwindHandOverHand
             int next;
             if (t.Path.Count == 1)
             {
-                Vector3 away = Vector3.ProjectOnPlane(t.Frame.TransformDirection(t.OutLocal), up);
+                // Out from what the winch, or the lamp hook it is led to, is on.
+                Vector3 away = Vector3.ProjectOnPlane(t.Frame.TransformDirection(Led(t) ? t.LeadOutLocal : t.OutLocal), up);
                 if (away.sqrMagnitude < 1e-6f) return 0;
                 // On the deck there, or straight down when that is over the side or against something.
                 if (!StaysOnDeck(t, p0, p0 + away.normalized * want, Radius(t), out touch)) return 0;
@@ -5200,9 +5480,9 @@ namespace SailwindHandOverHand
             if (t != null && HeapBlocked(t, start, forward, right, radius) && !HeapBlocked(t, start, forward, -right, radius)) right = -right;
             Vector3 center = start + right * HeapRadius;
             // The deck under it followed only where it is not flat there (a few looks round its first turn), and then
-            // every HeapDeckStride points, each in between at the height last found.
+            // every HeapDeckStride points, the heap easing to the height last found.
             bool follow = t != null && !HeapFlat(t, start, center, forward, right, up, radius);
-            float lift = 0f;
+            float lift = 0f, liftTo = 0f;
             int counted = 0;
             float wobble = 2f + (seed % 7) * 0.15f;
             float rise = radius * 1.6f;
@@ -5222,9 +5502,11 @@ namespace SailwindHandOverHand
                 if (follow && counted++ % HeapDeckStride == 0)
                 {
                     Vector3 deck;
-                    lift = TryDeck(t, p - up * radius, StepHeight, StepHeight, out deck, true)
-                        ? Vector3.Dot(deck + up * radius - p, up) : lift;
+                    if (TryDeck(t, p - up * radius, StepHeight, StepHeight, out deck, true))
+                        liftTo = Vector3.Dot(deck + up * radius - p, up);
                 }
+                // Up and down over a couple of points: rope laid over a raised strip does not bend sharply at it.
+                lift = Mathf.MoveTowards(lift, liftTo, Step * 0.5f);
                 p += up * (lift + rise * height);
                 float d = Vector3.Distance(prev, p);
                 if (used + d >= meters)
@@ -5405,6 +5687,14 @@ namespace SailwindHandOverHand
             _knotTook = 0f;
             if (knot != EndKnot.None) body = AddKnot(_pts, t.Frame.up, radius, knot, lifted);
             float knotTook = _knotTook;
+            // Led to a lamp hook: everything built starts at the hook; the run from the winch to it goes in front.
+            int lead = LeadPrefix(t);
+            if (lead > 0)
+            {
+                _pts.InsertRange(0, _leadPts);
+                body += lead;
+                unknotted += lead;
+            }
             _map.Clear();
             t.BuiltSign = sign;
             t.BuiltUPerMeter = t.UPerMeter;
@@ -5412,8 +5702,8 @@ namespace SailwindHandOverHand
             _us.Clear();
             // A hung coil hanging free: its swinging piece's ends (HungPoints) are kept, and where they are in _local.
             bool split = hung && t.Hung && t.SwingFree && Swings() && t.SwingFrom >= 0 && t.SwingTo > t.SwingFrom
-                && t.SwingTo < _pts.Count;
-            int from = split ? t.SwingFrom : -1, to = split ? t.SwingTo : -1;
+                && t.SwingTo + lead < _pts.Count;
+            int from = split ? t.SwingFrom + lead : -1, to = split ? t.SwingTo + lead : -1;
             int localFrom = -1, localTo = -1;
             float s = 0f;
             Vector3 prev = _pts[0];
@@ -5452,6 +5742,7 @@ namespace SailwindHandOverHand
             float endU = sign * s * t.UPerMeter;
             for (int i = 0; i < _us.Count; i++) _us[i] -= endU;
             t.BuiltBelayU = _us.Count > 0 ? _us[0] : 0f;
+            t.DrawnLead = lead > 0 && lead < _map.Count ? _map[lead] : 0;
             // The rope before its knot, for a fall from here (StartFall).
             t.DrawnBody = body > 0 && body <= _map.Count ? Mathf.Clamp(_map[body - 1] + 1, 0, _local.Count) : _local.Count;
             t.DrawnKnot = knotTook;
@@ -5813,27 +6104,30 @@ namespace SailwindHandOverHand
                     if (Grip.Holds(t.Winch) || ReferenceEquals(t, _coiling)) continue;
                     // Only a rope that can be taken hold of, or coiled (reaching the hand), so one that cannot does not hide
                     // one that can.
-                    float toHand = Vector3.Distance(t.Rope.transform.position, HandPosition());
+                    Vector3 belay = BelayOf(t);
+                    float toHand = Vector3.Distance(belay, HandPosition());
                     if (forCoiling
                         ? t.Hung || Worked(t) || Faults.IsStock(t.Winch) || toHand > Meters(t)
                         : !Grip.CanTakeHold(t.Winch, pointer) || !Drawn(t.Winch) || toHand > Meters(t) + HoldGive)
                         continue;
-                    Vector3 belay = t.Rope.transform.position;
+                    // Led to a lamp hook: its run there is not taken hold of, and the rope past the hook is measured from it.
+                    int skip = Led(t) ? Mathf.Clamp(t.DrawnLead, 0, t.Drawn.Count - 1) : 0;
                     float slop = Radius(t) + AimSlop;
                     if (!InView(t, ray, slop, best)) continue;
                     // Where the boat is now: the tail's own object is moved to it only as it is drawn, after this.
                     Transform go = t.Frame;
                     Quaternion turn = t.DrawnSwingFrom >= 0 && t.SwingGo != null ? t.SwingGo.transform.localRotation : Quaternion.identity;
-                    Vector3 prev = DrawnPoint(t, go, 0, turn);
+                    Vector3 prev = DrawnPoint(t, go, skip, turn);
                     float walked = 0f;
-                    for (int i = 1; i < t.Drawn.Count; i++)
+                    for (int i = skip + 1; i < t.Drawn.Count; i++)
                     {
                         Vector3 p = DrawnPoint(t, go, i, turn);
                         float along, at;
                         float piece = Vector3.Distance(prev, p);
                         if (RayToSegment(ray, prev, p, out along, out at) <= slop && along < best
-                            // The rope right where it leaves the winch is the winch's: a click there works the winch.
-                            && (Vector3.Lerp(prev, p, at) - belay).sqrMagnitude >= AtWinch * AtWinch
+                            // The rope right where it leaves the winch is the winch's: a click there works the winch. A lamp
+                            // hook has nothing to work, and its coil hangs right under it.
+                            && (Led(t) || (Vector3.Lerp(prev, p, at) - belay).sqrMagnitude >= AtWinch * AtWinch)
                             // Within reach for how low it lies.
                             && along <= AimReach + LowReach * Mathf.InverseLerp(LowFrom, LowTo,
                                 Vector3.Dot(ray.origin - Vector3.Lerp(prev, p, at), t.Frame.up)))
@@ -6103,8 +6397,16 @@ namespace SailwindHandOverHand
 
         private static float Meters(Tail t)
         {
-            return TailFor(t.Rope);
+            // A finished coil carried further from its winch than its rope reaches has what it needs added (_carryExtra).
+            return TailFor(t.Rope) + (ReferenceEquals(t, _coiling) ? _carryExtra : 0f);
         }
+
+        // A coil all in the hand is carried on at the size it had then: once the hand is further from the belay than it
+        // was when the coil was finished (_carryFrom, meters, below 0 until it is), that much rope is added to the tail
+        // (_carryExtra, up to MostCarry), so a coil can be taken to a lamp hook (Leads) however far it is from its winch.
+        // Gone when the coil ends: hung on a lamp hook, the rope's run there is rope the hook adds. None with HookLeads off.
+        private static float _carryFrom = -1f, _carryExtra;
+        private const float MostCarry = 40f;
 
         /// <summary>
         /// The rope's length (currentLength, unclamped) with this much rope past its winch, for this many meters of hand
@@ -6296,6 +6598,14 @@ namespace SailwindHandOverHand
         /// for when it cannot be; until it is first found, a guess below the drum.
         /// </summary>
         private static Vector3 BelayDeck(Tail t, float radius)
+        {
+            // Led to a lamp hook: the deck under the hook, where its run ends (raised by the rope's radius as laid).
+            if (Led(t) && t.LeadPath.Count > 0) return t.Frame.TransformPoint(t.LeadPath[t.LeadPath.Count - 1]);
+            return WinchDeck(t, radius);
+        }
+
+        /// <summary>The deck under the winch's own belay, raised by the rope's radius (BelayDeck without a lead).</summary>
+        private static Vector3 WinchDeck(Tail t, float radius)
         {
             Vector3 found;
             if (TryDeck(t, t.Rope.transform.position, 0.1f, 2.5f, out found, true))
@@ -7274,77 +7584,6 @@ namespace SailwindHandOverHand
             float s = Mathf.Max(0f, Mathf.Abs(Vector3.Dot(d, across)) - half);
             return Mathf.Sqrt(a * a + s * s);
         }
-
-        /// <summary>
-        /// Adds to Path the rope fallen along the deck from from (already in it) to to, in DeckStep pieces, each on the
-        /// deck below it. Between its ends it wanders to either side in easy curves, as slack rope lies, where nothing is
-        /// in the way and the deck there is within a step of the deck under the straight line (StaysOnDeck).
-        /// </summary>
-        private static void LayTo(Tail t, Vector3 from, Vector3 to, float radius)
-        {
-            Vector3 up = t.Frame.up;
-            float length = Vector3.Distance(from, to);
-            int pieces = Mathf.Max(1, Mathf.CeilToInt(length / DeckStep));
-            Vector3 across = Vector3.Cross(up, to - from);
-            bool wander = across.sqrMagnitude > 1e-6f;
-            if (wander) across.Normalize();
-            // Each winch, and each fall, lies its own way.
-            float phase = (t.Seed % 97) * 0.37f + (_falls++ % 13) * 1.9f;
-            for (int i = 1; i <= pieces; i++)
-            {
-                float f = (float)i / pieces;
-                Vector3 p = Vector3.Lerp(from, to, f);
-                if (i < pieces)
-                {
-                    // On the boat's deck, found from aboard or not (DeckSpace).
-                    Vector3 onDeck;
-                    if (TryDeck(t, p - up * radius, 0.5f, 1f, out onDeck, true)) p = onDeck + up * radius;
-                    float along = f * length;
-                    float off = WanderMeters * Mathf.Sin(Mathf.PI * f)
-                        * (0.65f * Mathf.Sin(along * 2.7f + phase) + 0.35f * Mathf.Sin(along * 4.3f + phase * 1.7f));
-                    // Half as far out when the whole way is blocked, so one blocked piece does not kink the curve.
-                    Vector3 found;
-                    if (wander && (StaysOnDeck(t, p, p + across * off, radius, out found)
-                        || StaysOnDeck(t, p, p + across * (off * 0.5f), radius, out found)))
-                        p = found;
-                }
-                t.Path.Add(t.Frame.InverseTransformPoint(p));
-            }
-            // Rounded off, so a piece whose wander was blocked does not leave a sharp corner between its neighbors; and
-            // each rounded point back onto the deck under it, where that is within a step of it, since a corner cut
-            // across a rise or a curve of the deck would sink into it or stand off it.
-            int first = Mathf.Max(0, t.Path.Count - pieces - 1);
-            Round(t.Path, first);
-            for (int i = first + 1; i < t.Path.Count - 1; i++)
-            {
-                Vector3 onDeck;
-                if (TryDeck(t, t.Frame.TransformPoint(t.Path[i]) - up * radius, StepHeight, StepHeight, out onDeck, true))
-                    t.Path[i] = t.Frame.InverseTransformPoint(onDeck + up * radius);
-            }
-        }
-
-        /// <summary>
-        /// Rounds the corners of pts from index first on (Chaikin's corner cutting), its first and last points
-        /// kept.
-        /// </summary>
-        private static void Round(List<Vector3> pts, int first)
-        {
-            int count = pts.Count - first;
-            if (count < 3) return;
-            _round.Clear();
-            _round.Add(pts[first]);
-            for (int i = first; i < pts.Count - 1; i++)
-            {
-                Vector3 a = pts[i], b = pts[i + 1];
-                if (i > first) _round.Add(Vector3.Lerp(a, b, 0.25f));
-                if (i < pts.Count - 2) _round.Add(Vector3.Lerp(a, b, 0.75f));
-            }
-            _round.Add(pts[pts.Count - 1]);
-            pts.RemoveRange(first, count);
-            pts.AddRange(_round);
-        }
-
-        private static readonly List<Vector3> _round = new List<Vector3>();
 
         private static float Length(List<Vector3> pts)
         {
